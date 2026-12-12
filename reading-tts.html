@@ -1,0 +1,390 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reading TTS</title>
+
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; padding: 24px; background: #f5f5f5; color: #222; font: 16px Arial; }
+main { max-width: 600px; margin: 40px auto; }
+textarea, select, input, button { font: inherit; }
+textarea { width: 100%; height: 180px; padding: 14px; resize: vertical; border: 1px solid #ccc; border-radius: 8px; background: white; }
+button, select { padding: 10px 14px; border: 1px solid #ccc; border-radius: 6px; background: white; cursor: pointer; }
+button.primary { background: #222; color: white; border-color: #222; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.settings { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 18px; }
+label { display: grid; gap: 7px; font-size: 13px; color: #555; }
+select { width: 100%; }
+.toggle { display: flex; align-items: center; gap: 9px; grid-column: 1 / -1; }
+.toggle input { width: 17px; height: 17px; }
+#display { margin-top: 25px; padding: 24px; min-height: 150px; background: white; border: 1px solid #ddd; border-radius: 8px; }
+#word { font-size: 32px; font-weight: bold; min-height: 45px; overflow-wrap: anywhere; }
+#chunk { margin-top: 15px; color: #777; line-height: 1.8; }
+#progress { margin-top: 18px; height: 5px; background: #ddd; border-radius: 10px; overflow: hidden; }
+#bar { height: 100%; width: 0; background: #222; }
+small { color: #777; }
+
+#chunk-list { display: grid; gap: 7px; margin-top: 14px; }
+.chunk-item { width: 100%; display: flex; align-items: center; gap: 12px; text-align: left; padding: 13px; background: white; border: 1px solid #ddd; }
+.chunk-item .number { color: #999; font-size: 12px; min-width: 24px; }
+.chunk-item .content { flex: 1; line-height: 1.5; }
+.chunk-item.active { border: 2px solid #222; background: #eee; }
+.chunk-item.completed { color: #777; }
+.chunk-item.completed .number { color: #29965b; }
+.chunk-item:focus-visible { outline: 2px solid #222; outline-offset: 2px; }
+
+@media(max-width: 450px) {
+    .settings { grid-template-columns: 1fr; }
+    .toggle { grid-column: auto; }
+}
+</style>
+</head>
+
+<body>
+<main>
+<h1>Reading TTS</h1>
+<p><small>Listen. Remember. Write.</small></p>
+
+<textarea id="text" placeholder="Paste your paragraph here..."></textarea>
+
+<div class="settings">
+<label>
+Voice
+<select id="voice"></select>
+</label>
+
+<label>
+Maximum words per chunk
+<input id="limit" type="number" min="1" max="30" value="7">
+</label>
+
+<label>
+Speaking speed
+<input id="rate" type="range" min="0.5" max="1.5" step="0.1" value="0.85">
+</label>
+
+<label>
+Pause between words (ms)
+<input id="delay" type="number" min="0" max="5000" step="100" value="500">
+</label>
+
+<label class="toggle">
+<input type="checkbox" id="announcePunctuation" checked>
+Announce punctuation
+</label>
+</div>
+
+<div class="controls">
+<button class="primary" onclick="start()">Start</button>
+<button onclick="pause()">Pause / Resume</button>
+<button onclick="replay()">Replay</button>
+<button onclick="skip()">Next chunk</button>
+<button onclick="stop()">Stop</button>
+</div>
+
+<div id="display">
+<small id="status">Ready</small>
+<div id="word">Waiting...</div>
+<div id="chunk"></div>
+<div id="progress"><div id="bar"></div></div>
+<p><small id="counter">0 / 0 chunks</small></p>
+</div>
+
+<h3>Chunks</h3>
+<p><small>Tap any chunk to start dictation from there.</small></p>
+<div id="chunk-list"></div>
+
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+
+const punctuation = {
+    ".": "fullstop",
+    ",": "comma",
+    ";": "semicolon",
+    ":": "colon",
+    "?": "question mark",
+    "!": "exclamation mark"
+};
+
+let voices = [];
+let chunks = [];
+let index = 0;
+let paused = false;
+let stopped = true;
+let runId = 0;
+
+function loadVoices() {
+    voices = speechSynthesis.getVoices();
+    const previous = $('voice').value;
+
+    $('voice').innerHTML = '';
+
+    voices.forEach((v, i) => {
+        const option = document.createElement('option');
+        option.value = i;
+        option.textContent = `${v.name} (${v.lang})`;
+        $('voice').appendChild(option);
+    });
+
+    if (voices[previous]) $('voice').value = previous;
+}
+
+speechSynthesis.onvoiceschanged = loadVoices;
+loadVoices();
+
+function splitText(text, max) {
+    const tokens = text.match(/[^,.;:?!\s]+|[,.;:?!]/g) || [];
+    const result = [];
+    let chunk = [];
+    let count = 0;
+
+    tokens.forEach(token => {
+        chunk.push(token);
+
+        if (punctuation[token]) {
+            result.push(chunk);
+            chunk = [];
+            count = 0;
+        } else {
+            count++;
+
+            if (count >= max) {
+                result.push(chunk);
+                chunk = [];
+                count = 0;
+            }
+        }
+    });
+
+    if (chunk.length) result.push(chunk);
+
+    return result;
+}
+
+function formatChunk(words) {
+    return words
+        .filter(word => !punctuation[word])
+        .join(' ');
+}
+
+// Render clickable chunk navigator
+function renderChunks() {
+    const list = $('chunk-list');
+    list.innerHTML = '';
+
+    chunks.forEach((words, i) => {
+        const button = document.createElement('button');
+        button.className = 'chunk-item';
+
+        if (i === index && !stopped) {
+            button.classList.add('active');
+        } else if (i < index) {
+            button.classList.add('completed');
+        }
+
+        const number = document.createElement('span');
+        number.className = 'number';
+        number.textContent = String(i + 1).padStart(2, '0');
+
+        const content = document.createElement('span');
+        content.className = 'content';
+        content.textContent = formatChunk(words) || '(Punctuation)';
+
+        const status = document.createElement('span');
+
+        if (i < index) {
+            status.textContent = '✓';
+        } else if (i === index && !stopped) {
+            status.textContent = '●';
+        }
+
+        button.append(number, content, status);
+        button.addEventListener('click', () => playFrom(i));
+
+        list.appendChild(button);
+    });
+}
+
+function speak(text, id) {
+    return new Promise(resolve => {
+        if (id !== runId || stopped) return resolve();
+
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.rate = Number($('rate').value);
+
+        const voice = voices[$('voice').value];
+        if (voice) utterance.voice = voice;
+
+        utterance.onend = resolve;
+        utterance.onerror = resolve;
+
+        speechSynthesis.speak(utterance);
+    });
+}
+
+function wait(ms, id) {
+    return new Promise(resolve => {
+        function check() {
+            if (id !== runId || stopped) return resolve();
+
+            if (paused) return setTimeout(check, 100);
+
+            if (ms <= 0) return resolve();
+
+            ms -= 100;
+            setTimeout(check, 100);
+        }
+
+        check();
+    });
+}
+
+async function runChunk(id) {
+    if (id !== runId || stopped) return;
+
+    if (index >= chunks.length) {
+        $('status').textContent = 'Completed!';
+        $('word').textContent = 'All done!';
+        $('bar').style.width = '100%';
+        renderChunks();
+        return;
+    }
+
+    const words = chunks[index];
+
+    $('status').textContent = 'Individual words';
+    $('counter').textContent = `${index + 1} / ${chunks.length} chunks`;
+    $('bar').style.width = `${(index / chunks.length) * 100}%`;
+    $('chunk').textContent = formatChunk(words);
+
+    renderChunks();
+
+    for (const word of words) {
+        if (id !== runId || stopped) return;
+
+        const spoken = $('announcePunctuation').checked
+            ? (punctuation[word] || word)
+            : (punctuation[word] ? null : word);
+
+        if (spoken) {
+            $('word').textContent = spoken;
+            await speak(spoken, id);
+
+            if (id !== runId || stopped) return;
+        }
+
+        await wait(Number($('delay').value), id);
+    }
+
+    if (id !== runId || stopped) return;
+
+    $('status').textContent = 'Reading complete chunk';
+    $('word').textContent = formatChunk(words);
+
+    await speak(formatChunk(words), id);
+    if (id !== runId || stopped) return;
+
+    await wait(1000, id);
+    if (id !== runId || stopped) return;
+
+    index++;
+    runChunk(id);
+}
+
+function playFrom(i) {
+    if (!chunks.length || i < 0 || i >= chunks.length) return;
+
+    speechSynthesis.cancel();
+
+    index = i;
+    stopped = false;
+    paused = false;
+
+    runId++;
+    renderChunks();
+    runChunk(runId);
+}
+
+function start() {
+    stop();
+
+    const text = $('text').value.trim();
+
+    if (!text) {
+        $('status').textContent = 'Enter some text first';
+        return;
+    }
+
+    chunks = splitText(
+        text,
+        Math.max(1, Math.min(30, Number($('limit').value) || 7))
+    );
+
+    index = 0;
+    playFrom(0);
+}
+
+function stop() {
+    runId++;
+    stopped = true;
+    paused = false;
+    speechSynthesis.cancel();
+
+    $('status').textContent = 'Stopped';
+    renderChunks();
+}
+
+function pause() {
+    if (stopped) return;
+
+    if (paused) {
+        paused = false;
+        speechSynthesis.resume();
+        $('status').textContent = 'Resumed';
+    } else {
+        paused = true;
+        speechSynthesis.pause();
+        $('status').textContent = 'Paused';
+    }
+}
+
+function replay() {
+    if (!chunks.length) return;
+    playFrom(index);
+}
+
+function skip() {
+    if (!chunks.length || stopped) return;
+    playFrom(index + 1);
+}
+
+// Automatically update chunks when input or limit changes
+$('text').addEventListener('input', () => {
+    stop();
+    chunks = splitText(
+        $('text').value,
+        Math.max(1, Math.min(30, Number($('limit').value) || 7))
+    );
+    index = 0;
+    renderChunks();
+    $('counter').textContent = `0 / ${chunks.length} chunks`;
+});
+
+$('limit').addEventListener('change', () => {
+    stop();
+    chunks = splitText(
+        $('text').value,
+        Math.max(1, Math.min(30, Number($('limit').value) || 7))
+    );
+    index = 0;
+    renderChunks();
+    $('counter').textContent = `0 / ${chunks.length} chunks`;
+});
+</script>
+</body>
+</html>
