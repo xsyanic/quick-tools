@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -8,8 +7,8 @@
 
 <style>
 * { box-sizing: border-box; }
-body { margin: 0; padding: 24px; background: #f5f5f5; color: #222; font: 16px Arial; }
-main { max-width: 600px; margin: 40px auto; }
+body { margin: 0; padding: 0; background: #f5f5f5; color: #222; font: 16px Arial; }
+main { max-width: 648px; margin: 40px auto; padding: 0 24px; }
 textarea, select, input, button { font: inherit; }
 textarea { width: 100%; height: 180px; padding: 14px; resize: vertical; border: 1px solid #ccc; border-radius: 8px; background: white; }
 button, select { padding: 10px 14px; border: 1px solid #ccc; border-radius: 6px; background: white; cursor: pointer; }
@@ -23,8 +22,21 @@ select { width: 100%; }
 #display { margin-top: 25px; padding: 24px; min-height: 150px; background: white; border: 1px solid #ddd; border-radius: 8px; }
 #word { font-size: 32px; font-weight: bold; min-height: 45px; overflow-wrap: anywhere; }
 #chunk { margin-top: 15px; color: #777; line-height: 1.8; }
-#progress { margin-top: 18px; height: 5px; background: #ddd; border-radius: 10px; overflow: hidden; }
-#bar { height: 100%; width: 0; background: #222; }
+.topbar { position: sticky; top: 0; z-index: 10; background: rgba(255,255,255,.95); border-bottom: 1px solid #ddd; padding: calc(12px + env(safe-area-inset-top, 0px)) 24px 14px; }
+.topbar-inner { max-width: 600px; margin: 0 auto; }
+.topbar-text { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; font-size: 13px; color: #666; font-variant-numeric: tabular-nums; }
+#eta { margin-top: 6px; font-size: 13px; color: #555; font-variant-numeric: tabular-nums; }
+#percent { font-size: 20px; font-weight: bold; color: #1e8c4e; }
+#progress { height: 14px; background: #e6e6e6; border-radius: 20px; overflow: hidden; box-shadow: inset 0 1px 3px rgba(0,0,0,.12); }
+#bar { position: relative; height: 100%; width: 0; border-radius: 20px; overflow: hidden; background: linear-gradient(90deg, #178a4c, #2ecc71, #178a4c); background-size: 600px 100%; transition: width .5s cubic-bezier(.34,1.4,.64,1); }
+#bar::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,.55) 50%, transparent 70%); transform: translateX(-100%); }
+.topbar.playing #bar::after { animation: shine 1.6s linear infinite; }
+.topbar.done #bar { background: #2ecc71; }
+.topbar.done #progress { animation: pop .6s ease; }
+.topbar.done #percent { color: #1e8c4e; }
+@keyframes shine { to { transform: translateX(100%); } }
+@keyframes pop { 40% { transform: scaleY(1.6); box-shadow: 0 0 16px #2ecc71; } }
+@media (prefers-reduced-motion: reduce) { #bar { transition: none; } #bar::after, #progress { animation: none !important; } }
 small { color: #777; }
 
 #chunk-list { display: grid; gap: 7px; margin-top: 14px; }
@@ -44,11 +56,24 @@ small { color: #777; }
 </head>
 
 <body>
+<header class="topbar" id="topbar">
+<div class="topbar-inner">
+<div class="topbar-text"><span id="counter">0 / 0 chunks</span><span id="percent">100% left</span></div>
+<div id="progress" role="progressbar" aria-label="Dictation progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="bar"></div></div>
+<div id="eta"></div>
+</div>
+</header>
 <main>
 <h1>Reading TTS</h1>
 <p><small>Listen. Remember. Write.</small></p>
 
 <textarea id="text" placeholder="Paste your paragraph here..."></textarea>
+
+<div class="controls">
+<button onclick="$('textFile').click()">Import paragraphs</button>
+<button onclick="exportText()">Export paragraphs</button>
+<input id="textFile" type="file" accept=".txt,text/plain" multiple hidden>
+</div>
 
 <div class="settings">
 <label>
@@ -78,7 +103,14 @@ Announce punctuation
 </div>
 
 <div class="controls">
-<button class="primary" onclick="start()">Start</button>
+<button onclick="$('settingsFile').click()">Import settings</button>
+<button onclick="exportSettings()">Export settings</button>
+<input id="settingsFile" type="file" accept=".json,application/json" hidden>
+</div>
+
+<div class="controls">
+<button class="primary" id="startButton" onclick="start()">Start</button>
+<button onclick="startOver()">Start over</button>
 <button onclick="pause()">Pause / Resume</button>
 <button onclick="replay()">Replay</button>
 <button onclick="skip()">Next chunk</button>
@@ -89,8 +121,6 @@ Announce punctuation
 <small id="status">Ready</small>
 <div id="word">Waiting...</div>
 <div id="chunk"></div>
-<div id="progress"><div id="bar"></div></div>
-<p><small id="counter">0 / 0 chunks</small></p>
 </div>
 
 <h3>Chunks</h3>
@@ -117,11 +147,49 @@ let index = 0;
 let paused = false;
 let stopped = true;
 let runId = 0;
+let savedVoice = '';
+let speechFactor = 1; // learns how fast the chosen voice really is
+
+const STORE = 'readingTTS';
+const SETTINGS = ['limit', 'rate', 'delay'];
+
+function getSettings() {
+    const settings = { voice: savedVoice, announcePunctuation: $('announcePunctuation').checked };
+    SETTINGS.forEach(id => settings[id] = $(id).value);
+    return settings;
+}
+
+function applySettings(settings) {
+    SETTINGS.forEach(id => {
+        if (Number.isFinite(parseFloat(settings[id]))) $(id).value = settings[id];
+    });
+    if (typeof settings.announcePunctuation === 'boolean') {
+        $('announcePunctuation').checked = settings.announcePunctuation;
+    }
+    if (typeof settings.voice === 'string') savedVoice = settings.voice;
+    selectVoice();
+}
+
+function selectVoice() {
+    const i = voices.findIndex(v => v.name === savedVoice);
+    if (i >= 0) $('voice').value = i;
+}
+
+function save() {
+    try {
+        localStorage.setItem(STORE, JSON.stringify({
+            settings: getSettings(),
+            text: $('text').value,
+            index,
+            speechFactor
+        }));
+    } catch (e) {
+        $('status').textContent = 'Could not save in this browser';
+    }
+}
 
 function loadVoices() {
     voices = speechSynthesis.getVoices();
-    const previous = $('voice').value;
-
     $('voice').innerHTML = '';
 
     voices.forEach((v, i) => {
@@ -131,7 +199,7 @@ function loadVoices() {
         $('voice').appendChild(option);
     });
 
-    if (voices[previous]) $('voice').value = previous;
+    selectVoice();
 }
 
 speechSynthesis.onvoiceschanged = loadVoices;
@@ -210,6 +278,67 @@ function renderChunks() {
     });
 }
 
+// Rough seconds needed to say some text at the current speed
+function speechSeconds(text) {
+    return (0.35 + text.length / 14) / Number($('rate').value);
+}
+
+function spokenText(token) {
+    if (!punctuation[token]) return token;
+    return $('announcePunctuation').checked ? punctuation[token] : '';
+}
+
+// Seconds left, skipping the first `done` steps of the current chunk
+function secondsLeft(done) {
+    const pause = Number($('delay').value) / 1000;
+    let total = 0;
+
+    chunks.slice(index).forEach((words, c) => {
+        const skipSteps = c === 0 ? done : 0;
+        words.slice(skipSteps).forEach(token => {
+            const spoken = spokenText(token);
+            total += pause + (spoken ? speechSeconds(spoken) * speechFactor : 0);
+        });
+        if (skipSteps <= words.length) {
+            total += 1 + speechSeconds(formatChunk(words)) * speechFactor;
+        }
+    });
+
+    return Math.round(total);
+}
+
+function formatTime(seconds) {
+    if (seconds < 60) return `${seconds} sec`;
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return `${minutes} min ${seconds % 60} sec`;
+    return `${Math.floor(minutes / 60)} hr ${minutes % 60} min`;
+}
+
+// One step per word or punctuation mark, plus one for each full-chunk reading
+let stepsDone = 0;
+
+function setProgress(extra = 0) {
+    stepsDone = extra;
+    const steps = list => list.reduce((sum, c) => sum + c.length + 1, 0);
+    const total = steps(chunks);
+    const percent = total
+        ? Math.min(100, Math.round((steps(chunks.slice(0, index)) + extra) / total * 100))
+        : 0;
+    const finished = total > 0 && index >= chunks.length;
+
+    $('bar').style.width = percent + '%';
+    $('percent').textContent = finished ? 'Done!' : `${100 - percent}% left`;
+    $('progress').setAttribute('aria-valuenow', percent);
+    $('topbar').classList.toggle('done', finished);
+    $('counter').textContent = chunks.length
+        ? `Chunk ${Math.min(index + 1, chunks.length)} of ${chunks.length}`
+        : '0 chunks';
+    $('eta').textContent = !total ? 'Paste a paragraph to begin'
+        : finished ? 'All finished'
+        : `About ${formatTime(secondsLeft(extra))} left`;
+    $('startButton').textContent = index > 0 && !finished ? 'Continue' : 'Start';
+}
+
 function speak(text, id) {
     return new Promise(resolve => {
         if (id !== runId || stopped) return resolve();
@@ -220,7 +349,17 @@ function speak(text, id) {
         const voice = voices[$('voice').value];
         if (voice) utterance.voice = voice;
 
-        utterance.onend = resolve;
+        let began = 0;
+        let interrupted = false;
+        utterance.onstart = () => began = Date.now();
+        utterance.onpause = () => interrupted = true;
+        utterance.onend = () => {
+            if (began && !interrupted && id === runId) {
+                const ratio = (Date.now() - began) / 1000 / speechSeconds(text);
+                speechFactor = Math.max(0.4, Math.min(3, speechFactor * 0.9 + ratio * 0.1));
+            }
+            resolve();
+        };
         utterance.onerror = resolve;
 
         speechSynthesis.speak(utterance);
@@ -250,7 +389,8 @@ async function runChunk(id) {
     if (index >= chunks.length) {
         $('status').textContent = 'Completed!';
         $('word').textContent = 'All done!';
-        $('bar').style.width = '100%';
+        $('topbar').classList.remove('playing');
+        setProgress();
         renderChunks();
         return;
     }
@@ -258,13 +398,12 @@ async function runChunk(id) {
     const words = chunks[index];
 
     $('status').textContent = 'Individual words';
-    $('counter').textContent = `${index + 1} / ${chunks.length} chunks`;
-    $('bar').style.width = `${(index / chunks.length) * 100}%`;
+    setProgress();
     $('chunk').textContent = formatChunk(words);
 
     renderChunks();
 
-    for (const word of words) {
+    for (const [n, word] of words.entries()) {
         if (id !== runId || stopped) return;
 
         const spoken = $('announcePunctuation').checked
@@ -279,6 +418,9 @@ async function runChunk(id) {
         }
 
         await wait(Number($('delay').value), id);
+        if (id !== runId || stopped) return;
+
+        setProgress(n + 1);
     }
 
     if (id !== runId || stopped) return;
@@ -293,6 +435,7 @@ async function runChunk(id) {
     if (id !== runId || stopped) return;
 
     index++;
+    save();
     runChunk(id);
 }
 
@@ -306,27 +449,32 @@ function playFrom(i) {
     paused = false;
 
     runId++;
+    $('topbar').classList.add('playing');
+    setProgress();
+    save();
     renderChunks();
     runChunk(runId);
+}
+
+function maxWords() {
+    return Math.max(1, Math.min(30, Number($('limit').value) || 7));
 }
 
 function start() {
     stop();
 
-    const text = $('text').value.trim();
-
-    if (!text) {
+    if (!$('text').value.trim()) {
         $('status').textContent = 'Enter some text first';
         return;
     }
 
-    chunks = splitText(
-        text,
-        Math.max(1, Math.min(30, Number($('limit').value) || 7))
-    );
+    chunks = splitText($('text').value, maxWords());
+    playFrom(index < chunks.length ? index : 0);
+}
 
+function startOver() {
     index = 0;
-    playFrom(0);
+    start();
 }
 
 function stop() {
@@ -334,6 +482,7 @@ function stop() {
     stopped = true;
     paused = false;
     speechSynthesis.cancel();
+    $('topbar').classList.remove('playing');
 
     $('status').textContent = 'Stopped';
     renderChunks();
@@ -345,10 +494,12 @@ function pause() {
     if (paused) {
         paused = false;
         speechSynthesis.resume();
+        $('topbar').classList.add('playing');
         $('status').textContent = 'Resumed';
     } else {
         paused = true;
         speechSynthesis.pause();
+        $('topbar').classList.remove('playing');
         $('status').textContent = 'Paused';
     }
 }
@@ -363,28 +514,105 @@ function skip() {
     playFrom(index + 1);
 }
 
-// Automatically update chunks when input or limit changes
-$('text').addEventListener('input', () => {
-    stop();
-    chunks = splitText(
-        $('text').value,
-        Math.max(1, Math.min(30, Number($('limit').value) || 7))
-    );
-    index = 0;
+function refresh() {
     renderChunks();
-    $('counter').textContent = `0 / ${chunks.length} chunks`;
+    setProgress();
+    save();
+}
+
+// Re-split while staying at the same place in the text
+function rechunk() {
+    const before = chunks.slice(0, index).flat().length;
+    stop();
+    chunks = splitText($('text').value, maxWords());
+    let seen = 0;
+    index = 0;
+    while (index < chunks.length && seen + chunks[index].length <= before) {
+        seen += chunks[index++].length;
+    }
+    refresh();
+}
+
+function newText() {
+    stop();
+    chunks = splitText($('text').value, maxWords());
+    index = 0;
+    refresh();
+}
+
+function download(name, content, type) {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([content], { type }));
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function exportText() {
+    download('paragraphs.txt', $('text').value, 'text/plain');
+}
+
+function exportSettings() {
+    download('tts-settings.json', JSON.stringify(getSettings(), null, 2), 'application/json');
+}
+
+$('text').addEventListener('input', newText);
+$('limit').addEventListener('change', rechunk);
+
+$('textFile').addEventListener('change', async e => {
+    const files = [...e.target.files];
+    if (!files.length) return;
+    if ($('text').value.trim() && !confirm('Replace the current text?')) {
+        e.target.value = '';
+        return;
+    }
+    $('text').value = (await Promise.all(files.map(f => f.text()))).join('\n\n');
+    e.target.value = '';
+    newText();
 });
 
-$('limit').addEventListener('change', () => {
-    stop();
-    chunks = splitText(
-        $('text').value,
-        Math.max(1, Math.min(30, Number($('limit').value) || 7))
-    );
-    index = 0;
-    renderChunks();
-    $('counter').textContent = `0 / ${chunks.length} chunks`;
+$('settingsFile').addEventListener('change', async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+        applySettings(JSON.parse(await file.text()));
+        rechunk();
+        $('status').textContent = 'Settings imported';
+    } catch (err) {
+        $('status').textContent = 'That is not a valid settings file';
+    }
+    e.target.value = '';
 });
+
+$('voice').addEventListener('change', () => {
+    savedVoice = voices[$('voice').value]?.name || '';
+    save();
+});
+
+['rate', 'delay', 'announcePunctuation'].forEach(id => {
+    $(id).addEventListener('change', () => {
+        setProgress(stepsDone);
+        save();
+    });
+});
+
+// Restore the last session
+try {
+    const data = JSON.parse(localStorage.getItem(STORE));
+    if (data) {
+        applySettings(data.settings || {});
+        $('text').value = data.text || '';
+        speechFactor = Number(data.speechFactor) || 1;
+        chunks = splitText($('text').value, maxWords());
+        index = Math.max(0, Math.min(chunks.length, Number(data.index) || 0));
+    }
+} catch (e) {
+    // Nothing saved yet, or storage is blocked
+}
+renderChunks();
+setProgress();
+
+window.addEventListener('pagehide', () => speechSynthesis.cancel());
 </script>
 </body>
 </html>
