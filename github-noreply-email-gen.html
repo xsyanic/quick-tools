@@ -1,0 +1,19 @@
+<title>GitHub Noreply Email</title>
+
+<body>
+<input id="username" placeholder="GitHub username">
+<button onclick="getEmail()">Get Email</button>
+<p id="result"></p>
+</body>
+
+<script>
+async function getEmail() {
+    try {
+        let u = await (await fetch(`https://api.github.com/users/${username.value.trim()}`)).json();
+        if (!u.id) throw 0;
+        result.textContent = `${u.id}+${u.login}@users.noreply.github.com`;
+    } catch {
+        result.textContent = "User not found";
+    }
+}
+</script>
