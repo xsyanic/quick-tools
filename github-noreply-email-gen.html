@@ -4,6 +4,7 @@
 <input id="username" placeholder="GitHub username">
 <button onclick="getEmail()">Get Email</button>
 <p id="result"></p>
+<p id="coauthor_result"></p>
 </body>
 
 <script>
@@ -12,8 +13,10 @@ async function getEmail() {
         let u = await (await fetch(`https://api.github.com/users/${username.value.trim()}`)).json();
         if (!u.id) throw 0;
         result.textContent = `${u.id}+${u.login}@users.noreply.github.com`;
+        coauthor_result.textContent = `Co-authored-by: ${u.login} <${u.id}+${u.login}@users.noreply.github.com>`;
     } catch {
         result.textContent = "User not found";
+        coauthor_result.textContent = "";
     }
 }
 </script>
