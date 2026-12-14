@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OneCSS</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; padding: 30px; background: #1e1e2e; color: #cdd6f4; font-family: Segoe UI, sans-serif; }
+main { max-width: 900px; margin: auto; }
+h1 { color: #89b4fa; }
+textarea { width: 100%; height: 300px; resize: vertical; padding: 15px; background: #181825; color: #cdd6f4; border: 1px solid #45475a; border-radius: 8px; font: 13px Consolas, monospace; }
+button { padding: 10px 18px; margin: 12px 6px 12px 0; border: 0; border-radius: 6px; background: #89b4fa; color: #11111b; cursor: pointer; font-weight: bold; }
+button:hover { opacity: .85; }
+label { display: block; margin: 12px 0 8px; }
+</style>
+</head>
+<body>
+<main>
+<h1>OneCSS</h1>
+<p>Convert CSS rules into one-line CSS objects.</p>
+
+<label>Input CSS</label>
+<textarea id="input" placeholder="Paste your CSS here..."></textarea>
+
+<button onclick="format()">Format CSS</button>
+<button onclick="copy()">Copy output</button>
+<button onclick="clearAll()">Clear</button>
+
+<label>Output CSS</label>
+<textarea id="output" placeholder="Formatted CSS appears here..." readonly></textarea>
+</main>
+
+<script>
+function formatCSS(css) {
+  let result = "", buffer = "", depth = 0;
+  let quote = "", comment = false;
+
+  for (let i = 0; i < css.length; i++) {
+    let c = css[i], next = css[i + 1];
+
+    if (comment) {
+      buffer += c;
+      if (c === "*" && next === "/") {
+        buffer += "/";
+        i++;
+        comment = false;
+      }
+      continue;
+    }
+
+    if (quote) {
+      buffer += c;
+      if (c === "\\") buffer += css[++i] || "";
+      else if (c === quote) quote = "";
+      continue;
+    }
+
+    if (c === "/" && next === "*") {
+      buffer += "/*";
+      i++;
+      comment = true;
+      continue;
+    }
+
+    if (c === '"' || c === "'") {
+      quote = c;
+      buffer += c;
+      continue;
+    }
+
+    if (c === "{") {
+      let selector = buffer.trim();
+      buffer = "";
+
+      if (depth > 0) result += "  ".repeat(depth);
+      result += selector + " {";
+      depth++;
+      continue;
+    }
+
+    if (c === ";") {
+      buffer = buffer.trim();
+      if (buffer) result += "  ".repeat(depth) + buffer + ";\n";
+      buffer = "";
+      continue;
+    }
+
+    if (c === "}") {
+      let content = buffer.trim();
+      if (content) result += "  ".repeat(depth) + content + "\n";
+      buffer = "";
+      depth--;
+      result += "  ".repeat(Math.max(0, depth)) + "}\n";
+      continue;
+    }
+
+    buffer += c;
+  }
+
+  if (buffer.trim()) result += buffer.trim();
+  return result.trim();
+}
+
+function format() {
+  document.getElementById("output").value =
+    formatCSS(document.getElementById("input").value);
+}
+
+function copy() {
+  const output = document.getElementById("output");
+  output.select();
+  navigator.clipboard.writeText(output.value);
+}
+
+function clearAll() {
+  document.getElementById("input").value = "";
+  document.getElementById("output").value = "";
+}
+</script>
+</body>
+</html>
